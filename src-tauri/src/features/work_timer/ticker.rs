@@ -120,14 +120,9 @@ pub(crate) fn spawn_ticker(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
         let state = app.state::<Arc<Mutex<AppState>>>();
-        let (stats, settings) = {
+        let stats = {
             let mut s = state.lock().unwrap();
-            let AppState {
-                work_timer,
-                settings,
-                db,
-                ..
-            } = &mut *s;
+            let AppState { work_timer, db, .. } = &mut *s;
             let now = now_unix();
             if now >= work_timer.today_end_unix {
                 if let Err(err) = flush_pending_work(work_timer, db) {
@@ -160,9 +155,9 @@ pub(crate) fn spawn_ticker(app: AppHandle) {
                 }
             }
 
-            (build_stats(work_timer), settings.settings.clone())
+            build_stats(work_timer)
         };
-        update_tray_title(&app, stats.today_work_seconds, &settings);
+        update_tray_title(&app);
         let _ = StatsUpdated(stats).emit(&app);
     });
 }

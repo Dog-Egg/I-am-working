@@ -56,11 +56,7 @@ fn show_log_window(app: &AppHandle) {
     }
 }
 
-pub(crate) fn create_tray(
-    app: &App,
-    today_work_seconds: u64,
-    settings: &AppSettings,
-) -> tauri::Result<()> {
+pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()> {
     let stats_item = MenuItem::with_id(app, "stats", "统计", true, None::<&str>)?;
     let log_item = MenuItem::with_id(app, "log", "日志", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
@@ -106,7 +102,7 @@ pub(crate) fn create_tray(
     if settings.nosleep_enabled {
         create_nosleep_tray(app.handle())?;
     }
-    update_tray_title(app.handle(), today_work_seconds, settings);
+    update_tray_title(app.handle());
 
     Ok(())
 }

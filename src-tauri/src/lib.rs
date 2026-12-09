@@ -92,6 +92,7 @@ pub fn run() {
             }
             let state = Arc::new(Mutex::new(AppState {
                 work_timer: WorkTimerState::new(today_start, today_end, today_work_seconds),
+                displayed_tray_title: None,
                 nosleep: NoSleepState::default(),
                 settings: SettingsState::new(settings.clone(), settings_path),
                 db,
@@ -106,7 +107,7 @@ pub fn run() {
             if let Err(err) = install_cli(app.handle()) {
                 eprintln!("failed to install nosleep CLI: {err}");
             }
-            create_tray(app, today_work_seconds, &settings)?;
+            create_tray(app, &settings)?;
             spawn_cli_ipc_server(app.handle().clone(), app_data_dir, state)?;
             spawn_ticker(app.handle().clone());
 

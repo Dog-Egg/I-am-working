@@ -1,11 +1,42 @@
-use tauri::AppHandle;
+use std::sync::{Arc, Mutex};
 
+use tauri::{AppHandle, Manager};
+
+use crate::app::state::AppState;
 use crate::app::tray::TRAY_ID;
 use crate::settings::models::{AppSettings, TrayTimeFormat};
 
-pub(crate) fn format_hours_minutes(total_seconds: u64) -> String {
-    let hours = total_seconds / 3_600;
-    let minutes = (total_seconds % 3_600) / 60;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TrayTitle {
+    Hidden,
+    Minutes(u64),
+    Seconds(u64),
+}
+
+impl TrayTitle {
+    pub(crate) fn new(today_work_seconds: u64, settings: &AppSettings) -> Self {
+        if !settings.show_tray_time {
+            return Self::Hidden;
+        }
+
+        match settings.tray_time_format {
+            TrayTimeFormat::HhMmSs => Self::Seconds(today_work_seconds),
+            TrayTimeFormat::HhMm => Self::Minutes(today_work_seconds / 60),
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Hidden => String::new(),
+            Self::Minutes(minutes) => format_hours_minutes(minutes),
+            Self::Seconds(seconds) => format_hours_minutes_seconds(seconds),
+        }
+    }
+}
+
+fn format_hours_minutes(total_minutes: u64) -> String {
+    let hours = total_minutes / 60;
+    let minutes = total_minutes % 60;
 
     if hours > 0 {
         if minutes > 0 {
@@ -32,22 +63,28 @@ fn format_hours_minutes_seconds(total_seconds: u64) -> String {
     }
 }
 
-pub(crate) fn tray_title(today_work_seconds: u64, settings: &AppSettings) -> String {
-    if !settings.show_tray_time {
-        return String::new();
+pub(crate) fn update_tray_title(app: &AppHandle) {
+    let state = app.state::<Arc<Mutex<AppState>>>();
+    if state.lock().unwrap().pending_tray_title().is_none() {
+        return;
     }
 
-    match settings.tray_time_format {
-        TrayTimeFormat::HhMmSs => format_hours_minutes_seconds(today_work_seconds),
-        TrayTimeFormat::HhMm => format_hours_minutes(today_work_seconds),
-    }
-}
-
-pub(crate) fn update_tray_title(app: &AppHandle, today_work_seconds: u64, settings: &AppSettings) {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        if let Err(error) = tray.set_title(Some(tray_title(today_work_seconds, settings))) {
-            eprintln!("failed to update tray title: {error}");
+    let state = state.inner().clone();
+    let handle = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || {
+        // Settings or the work total may change before the main thread runs this update.
+        let mut state = state.lock().unwrap();
+        let Some(title) = state.pending_tray_title() else {
+            return;
+        };
+        if let Some(tray) = handle.tray_by_id(TRAY_ID) {
+            match tray.set_title(Some(title.text())) {
+                Ok(()) => state.displayed_tray_title = Some(title),
+                Err(error) => eprintln!("failed to update tray title: {error}"),
+            }
         }
+    }) {
+        eprintln!("failed to schedule tray title update: {error}");
     }
 }
 
@@ -58,22 +95,34 @@ mod tests {
 
     #[test]
     fn format_hours_minutes_uses_chinese_units_and_omits_seconds() {
-        assert_eq!(format_hours_minutes(0), "0分");
-        assert_eq!(format_hours_minutes(59), "0分");
-        assert_eq!(format_hours_minutes(60), "1分");
-        assert_eq!(format_hours_minutes(3_600 + 59 * 60 + 59), "1时59分");
-        assert_eq!(format_hours_minutes(100 * 3_600), "100时");
+        let settings = default_settings();
+        assert_eq!(TrayTitle::new(0, &settings).text(), "0分");
+        assert_eq!(TrayTitle::new(59, &settings).text(), "0分");
+        assert_eq!(TrayTitle::new(60, &settings).text(), "1分");
+        assert_eq!(
+            TrayTitle::new(3_600 + 59 * 60 + 59, &settings).text(),
+            "1时59分"
+        );
+        assert_eq!(TrayTitle::new(100 * 3_600, &settings).text(), "100时");
     }
 
     #[test]
     fn tray_title_respects_visibility_and_format() {
         let mut settings = default_settings();
-        assert_eq!(tray_title(3_661, &settings), "1时1分");
+        let minute = TrayTitle::new(3_661, &settings);
+        assert_eq!(minute.text(), "1时1分");
+        assert_eq!(minute, TrayTitle::new(3_719, &settings));
+        assert_ne!(minute, TrayTitle::new(3_720, &settings));
+        assert_ne!(minute, TrayTitle::new(0, &settings));
 
         settings.tray_time_format = TrayTimeFormat::HhMmSs;
-        assert_eq!(tray_title(3_661, &settings), "1时1分1秒");
+        let second = TrayTitle::new(3_661, &settings);
+        assert_eq!(second.text(), "1时1分1秒");
+        assert_ne!(second, TrayTitle::new(3_662, &settings));
 
         settings.show_tray_time = false;
-        assert_eq!(tray_title(3_661, &settings), "");
+        let hidden = TrayTitle::new(3_661, &settings);
+        assert_eq!(hidden.text(), "");
+        assert_eq!(hidden, TrayTitle::new(0, &settings));
     }
 }

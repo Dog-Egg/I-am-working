@@ -54,8 +54,7 @@ pub(crate) fn update_settings(
         }
     };
 
-    let today_work_seconds = state.lock().unwrap().work_timer.today_work_seconds;
-    update_tray_title(&app, today_work_seconds, &next_settings);
+    update_tray_title(&app);
     if was_nosleep_enabled && !next_settings.nosleep_enabled {
         if let Ok(mut state) = state.lock() {
             state.nosleep.active_guards.clear();
