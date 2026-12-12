@@ -38,15 +38,7 @@ fn format_hours_minutes(total_minutes: u64) -> String {
     let hours = total_minutes / 60;
     let minutes = total_minutes % 60;
 
-    if hours > 0 {
-        if minutes > 0 {
-            format!("{hours}时{minutes}分")
-        } else {
-            format!("{hours}时")
-        }
-    } else {
-        format!("{minutes}分")
-    }
+    format!("{hours}时{minutes}分")
 }
 
 fn format_hours_minutes_seconds(total_seconds: u64) -> String {
@@ -54,13 +46,7 @@ fn format_hours_minutes_seconds(total_seconds: u64) -> String {
     let minutes = (total_seconds % 3_600) / 60;
     let seconds = total_seconds % 60;
 
-    if hours > 0 {
-        format!("{hours}时{minutes}分{seconds}秒")
-    } else if minutes > 0 {
-        format!("{minutes}分{seconds}秒")
-    } else {
-        format!("{seconds}秒")
-    }
+    format!("{hours}时{minutes}分{seconds}秒")
 }
 
 pub(crate) fn update_tray_title(app: &AppHandle) {
@@ -96,14 +82,14 @@ mod tests {
     #[test]
     fn format_hours_minutes_uses_chinese_units_and_omits_seconds() {
         let settings = default_settings();
-        assert_eq!(TrayTitle::new(0, &settings).text(), "0分");
-        assert_eq!(TrayTitle::new(59, &settings).text(), "0分");
-        assert_eq!(TrayTitle::new(60, &settings).text(), "1分");
+        assert_eq!(TrayTitle::new(0, &settings).text(), "0时0分");
+        assert_eq!(TrayTitle::new(59, &settings).text(), "0时0分");
+        assert_eq!(TrayTitle::new(60, &settings).text(), "0时1分");
         assert_eq!(
             TrayTitle::new(3_600 + 59 * 60 + 59, &settings).text(),
             "1时59分"
         );
-        assert_eq!(TrayTitle::new(100 * 3_600, &settings).text(), "100时");
+        assert_eq!(TrayTitle::new(100 * 3_600, &settings).text(), "100时0分");
     }
 
     #[test]
@@ -116,6 +102,9 @@ mod tests {
         assert_ne!(minute, TrayTitle::new(0, &settings));
 
         settings.tray_time_format = TrayTimeFormat::HhMmSs;
+        assert_eq!(TrayTitle::new(0, &settings).text(), "0时0分0秒");
+        assert_eq!(TrayTitle::new(30, &settings).text(), "0时0分30秒");
+        assert_eq!(TrayTitle::new(60, &settings).text(), "0时1分0秒");
         let second = TrayTitle::new(3_661, &settings);
         assert_eq!(second.text(), "1时1分1秒");
         assert_ne!(second, TrayTitle::new(3_662, &settings));
