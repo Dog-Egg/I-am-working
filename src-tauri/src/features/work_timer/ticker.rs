@@ -115,60 +115,96 @@ pub(crate) fn apply_tick(state: &mut WorkTimerState, idle_secs: f64, now: i64) -
     (was_active, state.is_active)
 }
 
+// 沿用上次计划时间，避免每轮处理耗时累积。错过整秒时跳过漏采的时段。
+fn next_tick(previous: Instant, now: Instant) -> Instant {
+    let next = previous + Duration::from_secs(1);
+    if now >= next {
+        now + Duration::from_secs(1)
+    } else {
+        next
+    }
+}
+
 // 每秒 tick：若距上次活动 < 60s 则累计工作时长；否则标记为空闲
 pub(crate) fn spawn_ticker(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(1));
-        let state = app.state::<Arc<Mutex<AppState>>>();
-        let needs_stats = app.get_webview_window("main").is_some();
-        let idle_secs = system_idle_seconds();
-        let (stats, was_active, is_active) = {
-            let mut s = state.lock().unwrap();
-            let AppState { work_timer, db, .. } = &mut *s;
-            let now = now_unix();
-            if now >= work_timer.today_end_unix {
-                if let Err(err) = flush_pending_work(work_timer, db) {
-                    eprintln!("failed to flush work stats before day rollover: {err}");
-                }
-
-                let (today_start, today_end) = today_range_unix();
-                work_timer.today_start_unix = today_start;
-                work_timer.today_end_unix = today_end;
-                work_timer.today_work_seconds =
-                    persisted_work_seconds_in_range(db, today_start, today_end).unwrap_or(0);
-            }
-
-            let (was_active, is_active) = apply_tick(work_timer, idle_secs, now);
-
-            if work_timer.last_flush_at.elapsed() >= Duration::from_secs(FLUSH_INTERVAL_SECS) {
-                if let Err(err) = flush_pending_work(work_timer, db) {
-                    eprintln!("failed to flush work stats: {err}");
-                }
-            }
-
-            let stats = needs_stats.then(|| build_stats(work_timer));
-            (stats, was_active, is_active)
-        };
-        update_tray_title(&app);
-
-        if let Some(stats) = stats {
-            let _ = StatsUpdated(stats).emit(&app);
-        }
-        if app.get_webview_window("log").is_some() {
-            push_log_message(&app, format!("system_idle_seconds() = {idle_secs:.3}s"));
-            if was_active && !is_active {
-                push_log_message(&app, "state: active -> idle".to_string());
-            } else if !was_active && is_active {
-                push_log_message(&app, "state: idle -> active".to_string());
-            }
+    std::thread::spawn(move || {
+        let mut deadline = Instant::now();
+        loop {
+            deadline = next_tick(deadline, Instant::now());
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            tick(&app);
         }
     });
+}
+
+fn tick(app: &AppHandle) {
+    let state = app.state::<Arc<Mutex<AppState>>>();
+    let needs_stats = app.get_webview_window("main").is_some();
+    let idle_secs = system_idle_seconds();
+    let (stats, was_active, is_active) = {
+        let mut s = state.lock().unwrap();
+        let AppState { work_timer, db, .. } = &mut *s;
+        let now = now_unix();
+        if now >= work_timer.today_end_unix {
+            if let Err(err) = flush_pending_work(work_timer, db) {
+                eprintln!("failed to flush work stats before day rollover: {err}");
+            }
+
+            let (today_start, today_end) = today_range_unix();
+            work_timer.today_start_unix = today_start;
+            work_timer.today_end_unix = today_end;
+            work_timer.today_work_seconds =
+                persisted_work_seconds_in_range(db, today_start, today_end).unwrap_or(0);
+        }
+
+        let (was_active, is_active) = apply_tick(work_timer, idle_secs, now);
+
+        if work_timer.last_flush_at.elapsed() >= Duration::from_secs(FLUSH_INTERVAL_SECS) {
+            if let Err(err) = flush_pending_work(work_timer, db) {
+                eprintln!("failed to flush work stats: {err}");
+            }
+        }
+
+        let stats = needs_stats.then(|| build_stats(work_timer));
+        (stats, was_active, is_active)
+    };
+    update_tray_title(app);
+
+    if let Some(stats) = stats {
+        let _ = StatsUpdated(stats).emit(app);
+    }
+    if app.get_webview_window("log").is_some() {
+        push_log_message(app, format!("system_idle_seconds() = {idle_secs:.3}s"));
+        if was_active && !is_active {
+            push_log_message(app, "state: active -> idle".to_string());
+        } else if !was_active && is_active {
+            push_log_message(app, "state: idle -> active".to_string());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn tick_deadline_absorbs_processing_time() {
+        let start = Instant::now();
+        let mut deadline = start;
+        for second in 1..=60 {
+            deadline = next_tick(deadline, deadline + Duration::from_millis(30));
+            assert_eq!(deadline, start + Duration::from_secs(second));
+        }
+    }
+
+    #[test]
+    fn tick_deadline_skips_missed_samples_after_a_pause() {
+        let start = Instant::now();
+        let resumed = start + Duration::from_secs(3600);
+        let deadline = next_tick(start, resumed);
+        assert_eq!(deadline, resumed + Duration::from_secs(1));
+    }
 
     fn test_state() -> WorkTimerState {
         WorkTimerState {

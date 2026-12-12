@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use crate::app::state::AppState;
 use crate::features::nosleep::cli::{ipc_info_path, IpcInfo};
-use crate::features::nosleep::operation::{update_guard, GuardUpdateError};
+use crate::features::nosleep::operation::{update_guard, GuardAction, GuardUpdateError};
 #[cfg(test)]
-use crate::features::nosleep::state::{adjust_guard_count, sorted_active_guards, ActiveGuards};
+use crate::features::nosleep::state::{sorted_active_guards, ActiveGuards};
 use tauri::AppHandle;
 
 const NOSLEEP_DISABLED_MESSAGE: &str =
@@ -20,20 +20,22 @@ struct NosleepRequest {
     active: bool,
 }
 
+impl NosleepRequest {
+    fn action(&self) -> GuardAction<'_> {
+        GuardAction::Adjust {
+            name: &self.name,
+            active: self.active,
+        }
+    }
+}
+
 #[cfg(test)]
 fn apply_guard_status(
     enabled: bool,
     active_guards: &mut ActiveGuards,
     request: &NosleepRequest,
-) -> Result<Vec<(String, u32)>, &'static str> {
-    if !enabled && request.active {
-        return Err(NOSLEEP_DISABLED_MESSAGE);
-    }
-    if !enabled {
-        return Ok(sorted_active_guards(active_guards));
-    }
-
-    adjust_guard_count(active_guards, &request.name, request.active);
+) -> Result<Vec<(String, u32)>, GuardUpdateError> {
+    request.action().apply(enabled, active_guards)?;
     Ok(sorted_active_guards(active_guards))
 }
 
@@ -121,7 +123,7 @@ fn handle_connection(
                 }
             };
             let (status, content_type, response_body) =
-                match update_guard(app, state, &request.name, request.active) {
+                match update_guard(app, state, request.action()) {
                     Ok(()) => ("200 OK", "application/json", "{}\n"),
                     Err(GuardUpdateError::Disabled) => {
                         ("200 OK", "text/plain", NOSLEEP_DISABLED_MESSAGE)

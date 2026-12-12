@@ -11,29 +11,31 @@ use tauri::{
 
 use crate::app::state::AppState;
 use crate::features::nosleep::inhibitor::stop_sleep_inhibitor;
-use crate::features::nosleep::tray::create_nosleep_tray;
+use crate::features::nosleep::tray::{create_nosleep_tray, handle_guard_menu_event};
 use crate::features::work_timer::storage::flush_pending_work;
 use crate::features::work_timer::tray::update_tray_title;
 use crate::settings::models::AppSettings;
 
 pub(crate) const TRAY_ID: &str = "work-time";
 
-enum MainWindowAction {
+enum WindowAction {
     Toggle,
     ShowStats,
     ShowSettings,
+    ShowLog,
 }
 
-fn main_window_handler(app: &App) -> impl Fn(MainWindowAction) + Clone + Send + Sync + 'static {
+fn window_handler(app: &App) -> impl Fn(WindowAction) + Clone + Send + Sync + 'static {
     let app = app.handle().clone();
     let handle = move |action| {
         let result = match action {
-            MainWindowAction::Toggle => toggle_window(&app),
-            MainWindowAction::ShowStats => show_tab(&app, "stats"),
-            MainWindowAction::ShowSettings => show_tab(&app, "settings"),
+            WindowAction::ShowLog => show_log_window(&app),
+            WindowAction::Toggle => toggle_window(&app),
+            WindowAction::ShowStats => show_tab(&app, "stats"),
+            WindowAction::ShowSettings => show_tab(&app, "settings"),
         };
         if let Err(err) = result {
-            eprintln!("failed to update main window: {err}");
+            eprintln!("failed to update window: {err}");
         }
     };
 
@@ -85,20 +87,18 @@ fn show_tab(app: &AppHandle, tab: &str) -> tauri::Result<()> {
     win.set_focus()
 }
 
-fn show_log_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("log") {
-        let _ = win.show();
-        let _ = win.set_focus();
-        return;
-    }
-
-    if let Err(err) = WebviewWindowBuilder::new(app, "log", WebviewUrl::App("/log".into()))
-        .title("日志")
-        .inner_size(820.0, 600.0)
-        .build()
-    {
-        eprintln!("failed to create log window: {err}");
-    }
+fn show_log_window(app: &AppHandle) -> tauri::Result<()> {
+    let win = if let Some(win) = app.get_webview_window("log") {
+        win.unminimize()?;
+        win.show()?;
+        win
+    } else {
+        WebviewWindowBuilder::new(app, "log", WebviewUrl::App("/log".into()))
+            .title("日志")
+            .inner_size(820.0, 600.0)
+            .build()?
+    };
+    win.set_focus()
 }
 
 pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()> {
@@ -118,7 +118,7 @@ pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()
         ],
     )?;
 
-    let handle_menu = main_window_handler(app);
+    let handle_menu = window_handler(app);
     let handle_click = handle_menu.clone();
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(include_image!("./icons/icon.png"))
@@ -126,9 +126,9 @@ pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()
         .show_menu_on_left_click(false)
         .tooltip("I am working")
         .on_menu_event(move |app, event| match event.id.as_ref() {
-            "stats" => handle_menu(MainWindowAction::ShowStats),
-            "settings" => handle_menu(MainWindowAction::ShowSettings),
-            "log" => show_log_window(app),
+            "stats" => handle_menu(WindowAction::ShowStats),
+            "settings" => handle_menu(WindowAction::ShowSettings),
+            "log" => handle_menu(WindowAction::ShowLog),
             "quit" => {
                 let state = app.state::<Arc<Mutex<AppState>>>();
                 if let Ok(mut state) = state.lock() {
@@ -140,7 +140,8 @@ pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()
                 stop_sleep_inhibitor();
                 app.exit(0);
             }
-            _ => {}
+            // Tauri menu listeners are global and outlive the optional nosleep tray.
+            id => handle_guard_menu_event(app, id),
         })
         .on_tray_icon_event(move |_tray, event| {
             if let TrayIconEvent::Click {
@@ -149,7 +150,7 @@ pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()
                 ..
             } = event
             {
-                handle_click(MainWindowAction::Toggle);
+                handle_click(WindowAction::Toggle);
             }
         })
         .build(app)?;

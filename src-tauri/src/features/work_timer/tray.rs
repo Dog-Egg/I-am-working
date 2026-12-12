@@ -73,13 +73,13 @@ pub(crate) fn update_tray_title(app: &AppHandle) {
     let handle = app.clone();
     if let Err(error) = app.run_on_main_thread(move || {
         // Settings or the work total may change before the main thread runs this update.
-        let mut state = state.lock().unwrap();
-        let Some(title) = state.pending_tray_title() else {
+        let pending = state.lock().unwrap().pending_tray_title();
+        let Some(title) = pending else {
             return;
         };
         if let Some(tray) = handle.tray_by_id(TRAY_ID) {
             match tray.set_title(Some(title.text())) {
-                Ok(()) => state.displayed_tray_title = Some(title),
+                Ok(()) => state.lock().unwrap().displayed_tray_title = Some(title),
                 Err(error) => eprintln!("failed to update tray title: {error}"),
             }
         }

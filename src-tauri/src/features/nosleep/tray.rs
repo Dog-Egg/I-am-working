@@ -8,9 +8,11 @@ use tauri::{
 };
 
 use crate::app::state::AppState;
-use crate::features::nosleep::operation::{clear_all_guards, clear_guard, GuardUpdateError};
+use crate::features::nosleep::operation::{update_guard, GuardAction, GuardUpdateError};
 
 const TRAY_ID: &str = "nosleep-status";
+const CLEAR_ONE_PREFIX: &str = "guard-clear-one:";
+const CLEAR_ALL_ID: &str = "guard-clear-all";
 
 fn tray_menu(app: &AppHandle, active_guards: &[(String, u32)]) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
@@ -30,7 +32,7 @@ fn tray_menu(app: &AppHandle, active_guards: &[(String, u32)]) -> tauri::Result<
     for (index, (guard, count)) in active_guards.iter().enumerate() {
         let clear = MenuItem::with_id(
             app,
-            format!("guard-clear-{guard}"),
+            format!("{CLEAR_ONE_PREFIX}{guard}"),
             "清除",
             true,
             None::<&str>,
@@ -47,7 +49,7 @@ fn tray_menu(app: &AppHandle, active_guards: &[(String, u32)]) -> tauri::Result<
 
     if active_guards.len() > 1 {
         let footer_separator = PredefinedMenuItem::separator(app)?;
-        let clear_all = MenuItem::with_id(app, "guard-clear-all", "全部清除", true, None::<&str>)?;
+        let clear_all = MenuItem::with_id(app, CLEAR_ALL_ID, "全部清除", true, None::<&str>)?;
         menu.append(&footer_separator)?;
         menu.append(&clear_all)?;
     }
@@ -69,27 +71,20 @@ fn update_icon(app: &AppHandle, has_active_guards: bool) {
     }
 }
 
-fn handle_guard_menu_event(app: &AppHandle, event_id: &str) {
-    let state = app.state::<Arc<Mutex<AppState>>>();
-    if event_id == "guard-clear-all" {
-        match clear_all_guards(app, state.inner()) {
-            Ok(()) | Err(GuardUpdateError::Disabled) => {}
-            Err(GuardUpdateError::StateUnavailable) => {
-                eprintln!("failed to lock app state for nosleep tray action");
-            }
-        }
-        return;
+fn guard_menu_action(event_id: &str) -> Option<GuardAction<'_>> {
+    match event_id {
+        CLEAR_ALL_ID => Some(GuardAction::ClearAll),
+        id => id.strip_prefix(CLEAR_ONE_PREFIX).map(GuardAction::Clear),
     }
+}
 
-    let Some(name) = event_id.strip_prefix("guard-clear-") else {
+pub(crate) fn handle_guard_menu_event(app: &AppHandle, event_id: &str) {
+    let Some(action) = guard_menu_action(event_id) else {
         return;
     };
-
-    match clear_guard(app, state.inner(), name) {
-        Ok(()) | Err(GuardUpdateError::Disabled) => {}
-        Err(GuardUpdateError::StateUnavailable) => {
-            eprintln!("failed to lock app state for nosleep tray action");
-        }
+    let state = app.state::<Arc<Mutex<AppState>>>();
+    if let Err(GuardUpdateError::StateUnavailable) = update_guard(app, state.inner(), action) {
+        eprintln!("failed to lock app state for nosleep tray action");
     }
 }
 
@@ -119,11 +114,33 @@ pub(crate) fn create_nosleep_tray(app: &AppHandle) -> tauri::Result<()> {
         .icon(include_image!("./icons/nosleep-off.png"))
         .icon_as_template(true)
         .menu(&tray_menu(app, &[])?)
-        .on_menu_event(|app, event| handle_guard_menu_event(app, event.id.as_ref()))
         .build(app)?;
     Ok(())
 }
 
 pub(crate) fn remove_nosleep_tray(app: &AppHandle) {
     app.remove_tray_by_id(TRAY_ID);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_a_guard_named_all_preserves_other_guards() {
+        use crate::features::nosleep::state::ActiveGuards;
+
+        let mut guards = ActiveGuards::from([("all".into(), 2), ("other".into(), 1)]);
+        guard_menu_action(&format!("{CLEAR_ONE_PREFIX}all"))
+            .unwrap()
+            .apply(true, &mut guards)
+            .unwrap();
+        assert_eq!(guards, ActiveGuards::from([("other".into(), 1)]));
+        guard_menu_action(CLEAR_ALL_ID)
+            .unwrap()
+            .apply(true, &mut guards)
+            .unwrap();
+        assert!(guards.is_empty());
+        assert!(guard_menu_action("stats").is_none());
+    }
 }

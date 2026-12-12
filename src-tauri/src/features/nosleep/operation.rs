@@ -4,73 +4,99 @@ use tauri::AppHandle;
 
 use crate::app::state::AppState;
 use crate::features::nosleep::inhibitor::sync_sleep_inhibitor;
-use crate::features::nosleep::state::{adjust_guard_count, sorted_active_guards};
+use crate::features::nosleep::state::{adjust_guard_count, sorted_active_guards, ActiveGuards};
 use crate::features::nosleep::tray::update_nosleep_tray;
 
+#[derive(Debug)]
 pub(crate) enum GuardUpdateError {
     Disabled,
     StateUnavailable,
 }
 
+pub(crate) enum GuardAction<'a> {
+    Adjust { name: &'a str, active: bool },
+    Clear(&'a str),
+    ClearAll,
+}
+
+impl GuardAction<'_> {
+    pub(super) fn apply(
+        self,
+        enabled: bool,
+        guards: &mut ActiveGuards,
+    ) -> Result<bool, GuardUpdateError> {
+        if !enabled {
+            return match self {
+                Self::Adjust { active: true, .. } => Err(GuardUpdateError::Disabled),
+                _ => Ok(false),
+            };
+        }
+
+        match self {
+            Self::Adjust { name, active } => Ok(adjust_guard_count(guards, name, active)),
+            Self::Clear(name) => Ok(guards.remove(name.trim()).is_some()),
+            Self::ClearAll => {
+                let changed = !guards.is_empty();
+                guards.clear();
+                Ok(changed)
+            }
+        }
+    }
+}
+
 pub(crate) fn update_guard(
     app: &AppHandle,
     state: &Arc<Mutex<AppState>>,
-    name: &str,
-    active: bool,
+    action: GuardAction<'_>,
 ) -> Result<(), GuardUpdateError> {
-    let mut state = state
-        .lock()
-        .map_err(|_| GuardUpdateError::StateUnavailable)?;
-    if !state.settings.settings.nosleep_enabled {
-        if active {
-            return Err(GuardUpdateError::Disabled);
+    {
+        let mut state = state
+            .lock()
+            .map_err(|_| GuardUpdateError::StateUnavailable)?;
+        if !action.apply(
+            state.settings.settings.nosleep_enabled,
+            &mut state.nosleep.active_guards,
+        )? {
+            return Ok(());
         }
-        // `off` is idempotent cleanup, even when the feature is disabled.
-        return Ok(());
+        // Keep the OS assertion in sync before acknowledging the CLI request.
+        sync_sleep_inhibitor(!state.nosleep.active_guards.is_empty());
     }
 
-    adjust_guard_count(&mut state.nosleep.active_guards, name, active);
-    let active_guards = sorted_active_guards(&state.nosleep.active_guards);
-    update_nosleep_tray(app, &active_guards);
-    sync_sleep_inhibitor(!active_guards.is_empty());
-
+    // Never wait for the UI while holding AppState. A later request may already
+    // have changed the guards by the time the main thread runs this callback.
+    let state = Arc::clone(state);
+    let handle = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || {
+        let guards = {
+            let Ok(state) = state.lock() else {
+                eprintln!("failed to read guards for nosleep tray");
+                return;
+            };
+            if !state.settings.settings.nosleep_enabled {
+                return;
+            }
+            sorted_active_guards(&state.nosleep.active_guards)
+        };
+        update_nosleep_tray(&handle, &guards);
+    }) {
+        eprintln!("failed to schedule nosleep tray update: {error}");
+    }
     Ok(())
 }
 
-pub(crate) fn clear_guard(
-    app: &AppHandle,
-    state: &Arc<Mutex<AppState>>,
-    name: &str,
-) -> Result<(), GuardUpdateError> {
-    let mut state = state
-        .lock()
-        .map_err(|_| GuardUpdateError::StateUnavailable)?;
-    if !state.settings.settings.nosleep_enabled {
-        return Ok(());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_removes_all_references_and_skips_repeated_cleanup() {
+        let mut guards = ActiveGuards::from([("a".into(), 2), ("b".into(), 1)]);
+        assert!(GuardAction::Clear(" a ").apply(true, &mut guards).unwrap());
+        assert_eq!(guards, ActiveGuards::from([("b".into(), 1)]));
+        assert!(!GuardAction::Clear("a").apply(true, &mut guards).unwrap());
+        assert!(GuardAction::ClearAll.apply(true, &mut guards).unwrap());
+        assert!(guards.is_empty());
+        assert!(!GuardAction::ClearAll.apply(true, &mut guards).unwrap());
     }
-
-    state.nosleep.active_guards.remove(name.trim());
-    let active_guards = sorted_active_guards(&state.nosleep.active_guards);
-    update_nosleep_tray(app, &active_guards);
-    sync_sleep_inhibitor(!active_guards.is_empty());
-
-    Ok(())
-}
-
-pub(crate) fn clear_all_guards(
-    app: &AppHandle,
-    state: &Arc<Mutex<AppState>>,
-) -> Result<(), GuardUpdateError> {
-    let mut state = state
-        .lock()
-        .map_err(|_| GuardUpdateError::StateUnavailable)?;
-    if !state.settings.settings.nosleep_enabled {
-        return Ok(());
-    }
-
-    state.nosleep.active_guards.clear();
-    update_nosleep_tray(app, &[]);
-    sync_sleep_inhibitor(false);
-
-    Ok(())
 }

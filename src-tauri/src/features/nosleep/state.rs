@@ -2,23 +2,31 @@ use std::collections::HashMap;
 
 pub(crate) type ActiveGuards = HashMap<String, u32>;
 
-pub(crate) fn adjust_guard_count(active_guards: &mut ActiveGuards, name: &str, active: bool) {
+pub(crate) fn adjust_guard_count(
+    active_guards: &mut ActiveGuards,
+    name: &str,
+    active: bool,
+) -> bool {
     let name = name.trim();
 
     if active {
         let count = active_guards.entry(name.to_string()).or_default();
-        *count = count.saturating_add(1);
-        return;
+        if *count == u32::MAX {
+            return false;
+        }
+        *count += 1;
+        return true;
     }
 
     let Some(count) = active_guards.get_mut(name) else {
-        return;
+        return false;
     };
     if *count > 1 {
         *count -= 1;
     } else {
         active_guards.remove(name);
     }
+    true
 }
 
 pub(crate) fn sorted_active_guards(active_guards: &ActiveGuards) -> Vec<(String, u32)> {
@@ -52,7 +60,7 @@ mod tests {
         assert_eq!(guards.get("codex"), Some(&1));
 
         adjust_guard_count(&mut guards, "codex", false);
-        adjust_guard_count(&mut guards, "codex", false);
+        assert!(!adjust_guard_count(&mut guards, "codex", false));
         assert!(!guards.contains_key("codex"));
     }
 
