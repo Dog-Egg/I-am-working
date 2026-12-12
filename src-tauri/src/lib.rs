@@ -13,7 +13,7 @@ use features::work_timer::ticker::{spawn_ticker, today_range_unix};
 use settings::autostart::{refresh_launch_at_login, sync_launch_at_login};
 use settings::state::SettingsState;
 use settings::storage::{default_settings, load_settings};
-use tauri::{Manager, WindowEvent};
+use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_specta::Builder as SpectaBuilder;
 
@@ -34,7 +34,6 @@ fn specta_builder() -> SpectaBuilder<tauri::Wry> {
         ])
         .events(tauri_specta::collect_events![
             features::work_timer::models::StatsUpdated,
-            app::events::ShowTab,
             app::events::LogMessage
         ])
 }
@@ -57,19 +56,6 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "log" {
-                    // 日志窗口：直接销毁，下次重新创建以释放内存
-                    api.prevent_close();
-                    let _ = window.destroy();
-                } else {
-                    // 主窗口：隐藏而非销毁，保留 webview 上下文
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-            }
-        })
         .invoke_handler(specta.invoke_handler())
         .setup(move |app| {
             specta.mount_events(app);
@@ -115,14 +101,19 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
+        .run(|_app, event| match event {
+            // A windowless tray app keeps running until explicitly asked to quit.
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } => api.prevent_exit(),
+            RunEvent::Exit => {
                 features::nosleep::inhibitor::stop_sleep_inhibitor();
                 #[cfg(target_os = "macos")]
                 if let Err(err) = uninstall_cli() {
                     eprintln!("failed to uninstall nosleep CLI: {err}");
                 }
             }
+            _ => {}
         });
 }
 

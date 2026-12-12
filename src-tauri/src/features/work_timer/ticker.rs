@@ -17,7 +17,7 @@ const IDLE_THRESHOLD_SECS: u64 = 60;
 const FLUSH_INTERVAL_SECS: u64 = 60;
 const SECONDS_PER_HOUR: i64 = 60 * 60;
 
-pub(crate) fn push_log_message(app: &AppHandle, message: String) {
+fn push_log_message(app: &AppHandle, message: String) {
     let _ = LogMessage {
         timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         message,
@@ -120,7 +120,9 @@ pub(crate) fn spawn_ticker(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(1));
         let state = app.state::<Arc<Mutex<AppState>>>();
-        let stats = {
+        let needs_stats = app.get_webview_window("main").is_some();
+        let idle_secs = system_idle_seconds();
+        let (stats, was_active, is_active) = {
             let mut s = state.lock().unwrap();
             let AppState { work_timer, db, .. } = &mut *s;
             let now = now_unix();
@@ -136,18 +138,7 @@ pub(crate) fn spawn_ticker(app: AppHandle) {
                     persisted_work_seconds_in_range(db, today_start, today_end).unwrap_or(0);
             }
 
-            // 系统级空闲检测：idle_secs 即用户未操作时长，直接与阈值比较判定活动/空闲
-            let idle_secs = system_idle_seconds();
-            push_log_message(&app, format!("system_idle_seconds() = {idle_secs:.3}s"));
-
             let (was_active, is_active) = apply_tick(work_timer, idle_secs, now);
-
-            // 状态切换时发送日志到前端
-            if was_active && !is_active {
-                push_log_message(&app, "state: active -> idle".to_string());
-            } else if !was_active && is_active {
-                push_log_message(&app, "state: idle -> active".to_string());
-            }
 
             if work_timer.last_flush_at.elapsed() >= Duration::from_secs(FLUSH_INTERVAL_SECS) {
                 if let Err(err) = flush_pending_work(work_timer, db) {
@@ -155,10 +146,22 @@ pub(crate) fn spawn_ticker(app: AppHandle) {
                 }
             }
 
-            build_stats(work_timer)
+            let stats = needs_stats.then(|| build_stats(work_timer));
+            (stats, was_active, is_active)
         };
         update_tray_title(&app);
-        let _ = StatsUpdated(stats).emit(&app);
+
+        if let Some(stats) = stats {
+            let _ = StatsUpdated(stats).emit(&app);
+        }
+        if app.get_webview_window("log").is_some() {
+            push_log_message(&app, format!("system_idle_seconds() = {idle_secs:.3}s"));
+            if was_active && !is_active {
+                push_log_message(&app, "state: active -> idle".to_string());
+            } else if !was_active && is_active {
+                push_log_message(&app, "state: idle -> active".to_string());
+            }
+        }
     });
 }
 

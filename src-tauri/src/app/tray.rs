@@ -8,9 +8,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     App, AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
 };
-use tauri_specta::Event as SpectaEvent;
 
-use crate::app::events::ShowTab;
 use crate::app::state::AppState;
 use crate::features::nosleep::inhibitor::stop_sleep_inhibitor;
 use crate::features::nosleep::tray::create_nosleep_tray;
@@ -20,24 +18,71 @@ use crate::settings::models::AppSettings;
 
 pub(crate) const TRAY_ID: &str = "work-time";
 
-fn toggle_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        if win.is_visible().unwrap_or(false) {
-            let _ = win.hide();
-        } else {
-            let _ = win.show();
-            let _ = win.set_focus();
+enum MainWindowAction {
+    Toggle,
+    ShowStats,
+    ShowSettings,
+}
+
+fn main_window_handler(app: &App) -> impl Fn(MainWindowAction) + Clone + Send + Sync + 'static {
+    let app = app.handle().clone();
+    let handle = move |action| {
+        let result = match action {
+            MainWindowAction::Toggle => toggle_window(&app),
+            MainWindowAction::ShowStats => show_tab(&app, "stats"),
+            MainWindowAction::ShowSettings => show_tab(&app, "settings"),
+        };
+        if let Err(err) = result {
+            eprintln!("failed to update main window: {err}");
+        }
+    };
+
+    #[cfg(not(windows))]
+    {
+        handle
+    }
+    #[cfg(windows)]
+    {
+        // WebView2 creation must run outside synchronous tray callbacks.
+        let (send, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || requests.into_iter().for_each(handle));
+        move |action| {
+            let _ = send.send(action);
         }
     }
 }
 
-fn show_tab(app: &AppHandle, tab: &str) {
+fn toggle_window(app: &AppHandle) -> tauri::Result<()> {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.set_focus();
+        if win.is_visible()? && !win.is_minimized()? {
+            return win.close();
+        }
+        win.unminimize()?;
+        win.show()?;
+        return win.set_focus();
     }
+    show_tab(app, "stats")
+}
 
-    let _ = ShowTab(tab.to_string()).emit(app);
+fn show_tab(app: &AppHandle, tab: &str) -> tauri::Result<()> {
+    let win = if let Some(win) = app.get_webview_window("main") {
+        win.eval(format!("location.replace('#{tab}')"))?;
+        win.unminimize()?;
+        win.show()?;
+        win
+    } else {
+        let mut config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|config| config.label == "main")
+            .ok_or(tauri::Error::WindowNotFound)?
+            .clone();
+        config.url = WebviewUrl::App(format!("/#{tab}").into());
+        WebviewWindowBuilder::from_config(app, &config)?.build()?
+    };
+    win.set_focus()
 }
 
 fn show_log_window(app: &AppHandle) {
@@ -64,17 +109,26 @@ pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&stats_item, &settings_item, &log_item, &separator, &quit_item],
+        &[
+            &stats_item,
+            &settings_item,
+            &log_item,
+            &separator,
+            &quit_item,
+        ],
     )?;
 
+    let handle_menu = main_window_handler(app);
+    let handle_click = handle_menu.clone();
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(include_image!("./icons/icon.png"))
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .tooltip("I am working")
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "stats" => show_tab(app, "stats"),
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "stats" => handle_menu(MainWindowAction::ShowStats),
+            "settings" => handle_menu(MainWindowAction::ShowSettings),
             "log" => show_log_window(app),
-            "settings" => show_tab(app, "settings"),
             "quit" => {
                 let state = app.state::<Arc<Mutex<AppState>>>();
                 if let Ok(mut state) = state.lock() {
@@ -88,14 +142,14 @@ pub(crate) fn create_tray(app: &App, settings: &AppSettings) -> tauri::Result<()
             }
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
+        .on_tray_icon_event(move |_tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
             } = event
             {
-                toggle_window(tray.app_handle());
+                handle_click(MainWindowAction::Toggle);
             }
         })
         .build(app)?;

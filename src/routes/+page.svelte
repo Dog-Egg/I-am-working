@@ -1,5 +1,6 @@
 <script lang="ts">
   import { commands, events, type Stats } from "$lib/bindings";
+  import { browser } from "$app/environment";
   import SettingsPanel from "$lib/SettingsPanel.svelte";
   import StatsPanel from "$lib/StatsPanel.svelte";
   import { onMount } from "svelte";
@@ -16,11 +17,14 @@
     is_active: false,
     idle_seconds: 0,
   });
-  let activeTab = $state<AppTab>("stats");
+  function tabFromUrl(): AppTab {
+    return browser && window.location.hash === "#settings" ? "settings" : "stats";
+  }
+
+  let activeTab = $state<AppTab>(tabFromUrl());
 
   onMount(() => {
     let unlistenStats: (() => void) | null = null;
-    let unlistenTab: (() => void) | null = null;
     let disposed = false;
 
     void commands.getStats().then((nextStats) => {
@@ -39,25 +43,14 @@
         }
       });
 
-    void events.showTab
-      .listen((event) => {
-        activeTab = event.payload as AppTab;
-      })
-      .then((nextUnlisten) => {
-        if (disposed) {
-          nextUnlisten();
-        } else {
-          unlistenTab = nextUnlisten;
-        }
-      });
-
     return () => {
       disposed = true;
       if (unlistenStats) unlistenStats();
-      if (unlistenTab) unlistenTab();
     };
   });
 </script>
+
+<svelte:window onhashchange={() => (activeTab = tabFromUrl())} />
 
 <main class="min-h-screen w-screen bg-zinc-950 text-zinc-100">
   <div class="mx-auto flex min-h-screen max-w-5xl flex-col gap-5 px-6 py-6">
@@ -72,7 +65,7 @@
               ? 'bg-cyan-500 text-zinc-950'
               : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}"
             type="button"
-            onclick={() => (activeTab = option.value)}
+            onclick={() => window.location.replace(`#${option.value}`)}
           >
             {option.label}
           </button>
