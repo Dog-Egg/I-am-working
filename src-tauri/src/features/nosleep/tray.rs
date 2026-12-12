@@ -133,12 +133,12 @@ mod tests {
         let mut guards = ActiveGuards::from([("all".into(), 2), ("other".into(), 1)]);
         guard_menu_action(&format!("{CLEAR_ONE_PREFIX}all"))
             .unwrap()
-            .apply(true, &mut guards)
+            .apply(true, &mut guards, || unreachable!())
             .unwrap();
         assert_eq!(guards, ActiveGuards::from([("other".into(), 1)]));
         guard_menu_action(CLEAR_ALL_ID)
             .unwrap()
-            .apply(true, &mut guards)
+            .apply(true, &mut guards, || unreachable!())
             .unwrap();
         assert!(guards.is_empty());
         assert!(guard_menu_action("stats").is_none());

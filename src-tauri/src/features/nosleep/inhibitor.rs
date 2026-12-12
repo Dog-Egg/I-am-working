@@ -8,26 +8,12 @@ fn sleep_inhibitor() -> &'static Mutex<Option<SleepInhibitor>> {
     SLEEP_INHIBITOR.get_or_init(|| Mutex::new(None))
 }
 
-pub(crate) fn sync_sleep_inhibitor(should_keep_awake: bool) {
-    if should_keep_awake {
-        start_sleep_inhibitor();
-    } else {
-        stop_sleep_inhibitor();
-    }
-}
-
-fn start_sleep_inhibitor() {
+pub(super) fn start_sleep_inhibitor() -> Result<(), String> {
     let mut inhibitor = sleep_inhibitor().lock().unwrap();
-    if inhibitor.is_some() {
-        return;
+    if inhibitor.is_none() {
+        *inhibitor = Some(SleepInhibitor::new()?);
     }
-
-    match SleepInhibitor::new() {
-        Ok(sleep_inhibitor) => {
-            *inhibitor = Some(sleep_inhibitor);
-        }
-        Err(err) => eprintln!("failed to start sleep inhibitor: {err}"),
-    }
+    Ok(())
 }
 
 pub(crate) fn stop_sleep_inhibitor() {

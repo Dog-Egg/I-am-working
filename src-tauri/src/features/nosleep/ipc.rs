@@ -35,7 +35,7 @@ fn apply_guard_status(
     active_guards: &mut ActiveGuards,
     request: &NosleepRequest,
 ) -> Result<Vec<(String, u32)>, GuardUpdateError> {
-    request.action().apply(enabled, active_guards)?;
+    request.action().apply(enabled, active_guards, || Ok(()))?;
     Ok(sorted_active_guards(active_guards))
 }
 
@@ -122,24 +122,7 @@ fn handle_connection(
                     return;
                 }
             };
-            let (status, content_type, response_body) =
-                match update_guard(app, state, request.action()) {
-                    Ok(()) => ("200 OK", "application/json", "{}\n"),
-                    Err(GuardUpdateError::Disabled) => {
-                        ("200 OK", "text/plain", NOSLEEP_DISABLED_MESSAGE)
-                    }
-                    Err(GuardUpdateError::StateUnavailable) => {
-                        eprintln!("failed to lock app state for nosleep CLI action");
-                        write_response(
-                            &mut stream,
-                            "500 Internal Server Error",
-                            "text/plain",
-                            "app state is unavailable\n",
-                        );
-                        return;
-                    }
-                };
-            write_response(&mut stream, status, content_type, response_body);
+            write_guard_response(&mut stream, update_guard(app, state, request.action()));
         }
         _ => {
             write_response(&mut stream, "404 Not Found", "text/plain", "not found\n");
@@ -159,7 +142,30 @@ fn is_authorized(request: &str, token: &str) -> bool {
     })
 }
 
-fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
+fn write_guard_response(stream: &mut impl Write, result: Result<(), GuardUpdateError>) {
+    match result {
+        Ok(()) => write_response(stream, "200 OK", "application/json", "{}\n"),
+        Err(GuardUpdateError::Disabled) => {
+            write_response(stream, "200 OK", "text/plain", NOSLEEP_DISABLED_MESSAGE)
+        }
+        Err(GuardUpdateError::StateUnavailable) => {
+            eprintln!("failed to lock app state for nosleep CLI action");
+            write_response(
+                stream,
+                "500 Internal Server Error",
+                "text/plain",
+                "app state is unavailable\n",
+            );
+        }
+        Err(GuardUpdateError::StartFailed(reason)) => {
+            let message = format!("failed to start sleep inhibitor: {reason}\n");
+            eprint!("{message}");
+            write_response(stream, "500 Internal Server Error", "text/plain", &message);
+        }
+    }
+}
+
+fn write_response(stream: &mut impl Write, status: &str, content_type: &str, body: &str) {
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -198,6 +204,18 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_start_returns_server_error_with_reason() {
+        let mut response = Vec::new();
+        write_guard_response(
+            &mut response,
+            Err(GuardUpdateError::StartFailed("denied".into())),
+        );
+        let response = String::from_utf8(response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 500 "));
+        assert!(response.ends_with("failed to start sleep inhibitor: denied\n"));
+    }
 
     #[test]
     fn is_authorized_accepts_bearer_token() {
